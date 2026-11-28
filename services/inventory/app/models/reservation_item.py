@@ -5,10 +5,11 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Integer,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import UniqueConstraint
+
 from app.db.base import Base
 
 
@@ -21,10 +22,10 @@ class StockReservationItem(Base):
             name="ck_reservation_item_quantity_positive",
         ),
         UniqueConstraint(
-    "reservation_id",
-    "inventory_item_id",
-    name="uq_reservation_inventory_item",
-),
+            "reservation_id",
+            "inventory_item_id",
+            name="uq_reservation_inventory_item",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -35,14 +36,20 @@ class StockReservationItem(Base):
 
     reservation_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("stock_reservations.id", ondelete="CASCADE"),
+        ForeignKey(
+            "stock_reservations.id",
+            ondelete="CASCADE",
+        ),
         nullable=False,
         index=True,
     )
 
     inventory_item_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("inventory_items.id", ondelete="RESTRICT"),
+        ForeignKey(
+            "inventory_items.id",
+            ondelete="RESTRICT",
+        ),
         nullable=False,
         index=True,
     )

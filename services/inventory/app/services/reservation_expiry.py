@@ -1,3 +1,4 @@
+
 import asyncio
 import logging
 
@@ -7,6 +8,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.inventory_item import InventoryItem
 from app.models.reservation import StockReservation
 from app.models.reservation_item import StockReservationItem
+
 
 logger = logging.getLogger(__name__)
 
@@ -19,21 +21,36 @@ async def expire_due_reservations(
 ) -> int:
     """
     Expire overdue reservations and release their stock atomically.
-    Safe for multiple workers through PostgreSQL SKIP LOCKED.
+
+    PostgreSQL FOR UPDATE SKIP LOCKED allows multiple workers
+    to process separate batches without claiming the same reservations.
     """
+
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, int)
+        or batch_size < 1
+    ):
+        raise ValueError(
+            "batch_size must be a positive integer"
+        )
 
     async with AsyncSessionLocal() as db:
         async with db.begin():
 
-            # Lock eligible reservations so another worker cannot
-            # process the same reservation simultaneously.
+            # Lock eligible reservations.
+            # Use database wall-clock time for expiry checks.
             result = await db.scalars(
                 select(StockReservation)
                 .where(
                     StockReservation.status == "active",
-                    StockReservation.expires_at <= func.now(),
+                    StockReservation.expires_at
+                    <= func.clock_timestamp(),
                 )
-                .order_by(StockReservation.expires_at)
+                .order_by(
+                    StockReservation.expires_at,
+                    StockReservation.id,
+                )
                 .limit(batch_size)
                 .with_for_update(skip_locked=True)
             )
@@ -43,7 +60,10 @@ async def expire_due_reservations(
             if not reservations:
                 return 0
 
-            reservation_ids = [r.id for r in reservations]
+            reservation_ids = [
+                reservation.id
+                for reservation in reservations
+            ]
 
             # Fetch all reservation lines for this batch.
             result = await db.scalars(
@@ -54,7 +74,8 @@ async def expire_due_reservations(
                     )
                 )
                 .order_by(
-                    StockReservationItem.inventory_item_id
+                    StockReservationItem.inventory_item_id,
+                    StockReservationItem.reservation_id,
                 )
             )
 
@@ -64,10 +85,18 @@ async def expire_due_reservations(
             release_quantities: dict = {}
 
             for line in reservation_lines:
+                if line.quantity <= 0:
+                    raise RuntimeError(
+                        "Invalid reservation quantity for "
+                        f"reservation {line.reservation_id}"
+                    )
+
                 release_quantities[line.inventory_item_id] = (
                     release_quantities.get(
-                        line.inventory_item_id, 0
-                    ) + line.quantity
+                        line.inventory_item_id,
+                        0,
+                    )
+                    + line.quantity
                 )
 
             # Lock inventory rows in a consistent order.
@@ -76,10 +105,14 @@ async def expire_due_reservations(
                 key=str,
             )
 
+            inventory_items = {}
+
             if inventory_ids:
                 result = await db.scalars(
                     select(InventoryItem)
-                    .where(InventoryItem.id.in_(inventory_ids))
+                    .where(
+                        InventoryItem.id.in_(inventory_ids)
+                    )
                     .order_by(InventoryItem.id)
                     .with_for_update()
                 )
@@ -89,24 +122,24 @@ async def expire_due_reservations(
                     for item in result.all()
                 }
 
-                # Validate all quantities before changing anything.
-                for item_id, quantity in release_quantities.items():
-                    item = inventory_items.get(item_id)
+            # Validate all quantities before modifying stock.
+            for item_id, quantity in release_quantities.items():
+                item = inventory_items.get(item_id)
 
-                    if item is None:
-                        raise RuntimeError(
-                            f"Inventory item {item_id} is missing"
-                        )
+                if item is None:
+                    raise RuntimeError(
+                        f"Inventory item {item_id} is missing"
+                    )
 
-                    if item.quantity_reserved < quantity:
-                        raise RuntimeError(
-                            f"Reserved quantity inconsistency for "
-                            f"inventory item {item_id}"
-                        )
+                if item.quantity_reserved < quantity:
+                    raise RuntimeError(
+                        "Reserved quantity inconsistency for "
+                        f"inventory item {item_id}"
+                    )
 
-                # Release the reserved quantities.
-                for item_id, quantity in release_quantities.items():
-                    inventory_items[item_id].quantity_reserved -= quantity
+            # Release reserved quantities.
+            for item_id, quantity in release_quantities.items():
+                inventory_items[item_id].quantity_reserved -= quantity
 
             # Mark reservations expired in the same transaction.
             for reservation in reservations:
@@ -131,7 +164,7 @@ async def reservation_expiry_worker():
                     processed,
                 )
 
-            # If the batch was full, immediately check for more.
+            # Immediately process another batch when full.
             if processed == BATCH_SIZE:
                 continue
 

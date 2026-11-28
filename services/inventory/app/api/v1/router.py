@@ -1,3 +1,4 @@
+
 from fastapi import APIRouter
 
 from app.api.v1.inventory import router as inventory_router

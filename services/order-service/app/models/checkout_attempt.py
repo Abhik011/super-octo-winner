@@ -27,6 +27,7 @@ class CheckoutAttempt(Base):
             "idempotency_key",
             name="uq_checkout_user_idempotency",
         ),
+
         CheckConstraint(
             """
             status IN (
@@ -38,11 +39,28 @@ class CheckoutAttempt(Base):
             """,
             name="ck_checkout_attempt_status",
         ),
+
+        CheckConstraint(
+            """
+            (
+                lease_token IS NULL
+                AND lease_expires_at IS NULL
+            )
+            OR
+            (
+                lease_token IS NOT NULL
+                AND lease_expires_at IS NOT NULL
+            )
+            """,
+            name="ck_checkout_attempt_lease_pair",
+        ),
+
         Index(
             "ix_checkout_attempts_user_created",
             "user_id",
             "created_at",
         ),
+
         Index(
             "ix_checkout_attempts_lease",
             "status",
@@ -50,12 +68,14 @@ class CheckoutAttempt(Base):
         ),
     )
 
+    # PRIMARY KEY
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
     )
 
+    # CUSTOMER AND IDEMPOTENCY
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         nullable=False,
@@ -71,15 +91,20 @@ class CheckoutAttempt(Base):
         nullable=False,
     )
 
+    # CHECKOUT STATUS
     status: Mapped[str] = mapped_column(
         String(20),
         default="processing",
         nullable=False,
     )
 
+    # ORDER AND INVENTORY REFERENCES
     order_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("orders.id", ondelete="SET NULL"),
+        ForeignKey(
+            "orders.id",
+            ondelete="SET NULL",
+        ),
         nullable=True,
     )
 
@@ -88,6 +113,7 @@ class CheckoutAttempt(Base):
         nullable=True,
     )
 
+    # DISTRIBUTED CHECKOUT LEASE
     lease_token: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         nullable=True,
@@ -98,11 +124,13 @@ class CheckoutAttempt(Base):
         nullable=True,
     )
 
+    # ERROR TRACKING
     error_message: Mapped[str | None] = mapped_column(
         String(500),
         nullable=True,
     )
 
+    # TIMESTAMPS
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

@@ -12,12 +12,22 @@ from app.schemas.inventory import (
     InventoryAdjust,
     InventoryResponse,
 )
-from app.services.inventory_service import create_stock, adjust_stock
+from app.services.inventory_service import (
+    create_stock,
+    adjust_stock,
+)
 
-router = APIRouter(prefix="/inventory", tags=["Inventory"])
+router = APIRouter(
+    prefix="/inventory",
+    tags=["Inventory"],
+)
 
 
-@router.post("/", response_model=InventoryResponse, status_code=201)
+@router.post(
+    "/",
+    response_model=InventoryResponse,
+    status_code=201,
+)
 async def create_inventory(
     payload: InventoryCreate,
     db: AsyncSession = Depends(get_db),
@@ -31,7 +41,10 @@ async def create_inventory(
     )
 
 
-@router.get("/", response_model=list[InventoryResponse])
+@router.get(
+    "/",
+    response_model=list[InventoryResponse],
+)
 async def list_inventory(
     db: AsyncSession = Depends(get_db),
 ):
@@ -41,32 +54,11 @@ async def list_inventory(
     return result.all()
 
 
-@router.get("/{item_id}", response_model=InventoryResponse)
-async def get_inventory(
-    item_id: UUID,
-    db: AsyncSession = Depends(get_db),
-):
-    item = await db.get(InventoryItem, item_id)
-
-    if not item:
-        raise HTTPException(404, "Inventory item not found")
-
-    return item
-
-
-@router.post("/{item_id}/adjust", response_model=InventoryResponse)
-async def adjust_inventory(
-    item_id: UUID,
-    payload: InventoryAdjust,
-    db: AsyncSession = Depends(get_db),
-):
-    return await adjust_stock(
-        db=db,
-        item_id=item_id,
-        quantity_change=payload.quantity_change,
-    )
-
-@router.get("/by-sku/{sku}", response_model=InventoryResponse)
+# Keep this static route before /{item_id}.
+@router.get(
+    "/by-sku/{sku}",
+    response_model=InventoryResponse,
+)
 async def get_inventory_by_sku(
     sku: str,
     db: AsyncSession = Depends(get_db),
@@ -77,7 +69,45 @@ async def get_inventory_by_sku(
         )
     )
 
-    if not item:
-        raise HTTPException(404, "Inventory item not found")
+    if item is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Inventory item not found",
+        )
 
     return item
+
+
+@router.get(
+    "/{item_id}",
+    response_model=InventoryResponse,
+)
+async def get_inventory(
+    item_id: UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    item = await db.get(InventoryItem, item_id)
+
+    if item is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Inventory item not found",
+        )
+
+    return item
+
+
+@router.post(
+    "/{item_id}/adjust",
+    response_model=InventoryResponse,
+)
+async def adjust_inventory(
+    item_id: UUID,
+    payload: InventoryAdjust,
+    db: AsyncSession = Depends(get_db),
+):
+    return await adjust_stock(
+        db=db,
+        item_id=item_id,
+        quantity_change=payload.quantity_change,
+    )
